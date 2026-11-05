@@ -1020,13 +1020,16 @@ svg {
 
 /* ---------- 起動アニメーション ---------- */
 
-/* 絞りの羽根が画面を覆った状態から始まり、羽根が回りながら開いて撮影画面が現れる */
+/* 絞りの羽根が画面を覆った状態から始まり、羽根が回りながら開いて撮影画面が現れる。
+   リングの中心と羽根が集まる点は、どちらも #intro のちょうど真ん中 */
 #intro {
   position: fixed;
-  inset: 0;
+  top: 0;
+  left: 0;
+  width: 100vw;
+  height: 100vh;
+  height: 100lvh; /* ホームバーの部分まで覆う */
   z-index: 100;
-  display: grid;
-  place-items: center;
   background: var(--bg);
 }
 
@@ -1046,17 +1049,22 @@ svg {
 }
 
 .intro-logo {
-  position: relative;
+  position: absolute;
+  left: 50%;
+  top: 50%;
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 26px;
+  /* リング（高さ 96px）の中心を画面の真ん中に合わせ、文字はその下に並べる */
+  transform: translate(-50%, -48px);
+  transform-origin: 50% 48px;
   transition: opacity 0.3s ease, transform 0.45s var(--ease), filter 0.3s ease;
 }
 
 #intro.opening .intro-logo {
   opacity: 0;
-  transform: scale(0.85);
+  transform: translate(-50%, -48px) scale(0.85);
   filter: blur(8px);
 }
 

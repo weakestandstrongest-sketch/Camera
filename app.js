@@ -1483,8 +1483,10 @@ const IRIS_SHADES = ['#110f1c', '#151324', '#0f0d19', '#131121', '#100e1b', '#16
 function drawIris(open, rot) {
   const svg = $('#iris');
   if (!svg) return;
-  const w = window.innerWidth;
-  const h = window.innerHeight;
+  // 画面の大きさは #intro 自身から測る（ロゴの中心と同じ基準にするため）
+  const box = els.intro.getBoundingClientRect();
+  const w = box.width || window.innerWidth;
+  const h = box.height || window.innerHeight;
   const cx = w / 2;
   const cy = h / 2;
   const reach = Math.hypot(w, h) / 2;

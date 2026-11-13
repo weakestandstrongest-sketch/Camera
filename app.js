@@ -81,6 +81,30 @@ const LOOKS = [
 
 // 同じサイト（github.io）のほかのアプリと名前がぶつからないよう、アプリ名を付けたキーに保存する
 const PREFS_KEY = 'silent-camera:prefs';
+// ひび手帳（iPhone アプリ版）の中で開いたとき（camera/index.html?hibi=1）：撮ったものをひび手帳に渡し、iPhone の「写真」に入れてもらう。
+// ひび手帳の画面がしまわれたらカメラを止め、また出たら動かす（iframe なので visibilitychange が来ない）
+const IN_HIBI = new URLSearchParams(location.search).has('hibi') && window.parent !== window;
+const hibiWaiting = new Map();
+let hibiSeq = 0;
+function hibiSave(item) {
+  if (!IN_HIBI) return Promise.resolve(false);
+  const id = ++hibiSeq;
+  return new Promise((resolve) => {
+    hibiWaiting.set(id, resolve);
+    try { window.parent.postMessage({ type: 'hibi:save-media', id, blob: item.blob, mime: item.mime }, location.origin); } catch (e) { hibiWaiting.delete(id); resolve(false); }
+    setTimeout(() => { if (hibiWaiting.delete(id)) resolve(false); }, 30000);
+  });
+}
+if (IN_HIBI) {
+  window.addEventListener('message', (e) => {
+    if (e.source !== window.parent || !e.data) return;
+    if (e.data.type === 'hibi:saved') { const r = hibiWaiting.get(e.data.id); if (r) { hibiWaiting.delete(e.data.id); r(!!e.data.ok); } }
+    if (e.data.type === 'hibi:visible') {
+      if (e.data.on) { startCamera(); setTimeout(() => fitFrame(), 60); }
+      else { cancelCountdown(); stopRecording(); startSeq++; stopCamera(); }
+    }
+  });
+}
 const prefs = loadPrefs();
 
 function loadPrefs() {
@@ -1066,6 +1090,8 @@ function revokeURLs(id) {
 async function addItem(item) {
   await dbPut(item);
   items.unshift(item);
+  // ひび手帳の中では、撮ったらすぐ iPhone の「写真」へ（入れられたら「保存済み」にする）
+  if (IN_HIBI) hibiSave(item).then((ok) => { if (ok) { item.saved = true; dbPut(item).catch(() => {}); updateGalleryButton(); } });
   updateGalleryButton();
   els.btnGallery.classList.remove('pop');
   void els.btnGallery.offsetWidth;
@@ -1406,6 +1432,13 @@ function bindEvents() {
   document.addEventListener('gesturestart', (e) => e.preventDefault());
 
   window.addEventListener('resize', () => fitFrame());
+  // ファインダーがたまに小さいまま残る：ホーム画面のアプリが裏から戻るときなど、iPhone が一瞬だけ小さい画面の大きさを
+  // 伝えることがあり、そのとき測った大きさのままになっていた。置き場所の大きさが変わるたびと、戻ってきたあとに測り直す
+  if (window.ResizeObserver) new ResizeObserver(() => fitFrame()).observe(els.stage);
+  const refit = () => { fitFrame(); setTimeout(() => fitFrame(), 250); setTimeout(() => fitFrame(), 800); };
+  window.addEventListener('pageshow', refit);
+  window.addEventListener('orientationchange', refit);
+  if (window.visualViewport) window.visualViewport.addEventListener('resize', () => fitFrame());
 
   els.btnGalleryClose.addEventListener('click', closeGallery);
   els.btnSelect.addEventListener('click', () => setSelectMode(!selectMode));
@@ -1437,6 +1470,7 @@ function bindEvents() {
       stopCamera();
     } else {
       startCamera();
+      setTimeout(() => fitFrame(), 250);
     }
   });
 }

@@ -68,6 +68,8 @@ const els = {
   btnViewerSave: $('#btn-viewer-save'),
   btnViewerDelete: $('#btn-viewer-delete'),
   toast: $('#toast'),
+  poster: $('#poster'),
+  focus: $('#focus'),
 };
 
 const TIMERS = [0, 3, 10];
@@ -106,7 +108,10 @@ if (IN_HIBI) {
   window.addEventListener('message', (e) => {
     if (e.source !== window.parent || !e.data) return;
     if (e.data.type === 'hibi:saved') { const r = hibiWaiting.get(e.data.id); if (r) { hibiWaiting.delete(e.data.id); r(!!e.data.ok); } }
+    if (e.data.type === 'hibi:cam-thru') natThru(e.data.on);
+    if (e.data.type === 'hibi:cam-still') natStill();
     if (e.data.type === 'hibi:visible') {
+      if (e.data.on && (natOn || natBusy)) return; // すべらせて開いたあと、開ききったときにもう一度来る
       if (e.data.on) { startCamera(); setTimeout(() => fitFrame(), 60); }
       else { cancelCountdown(); stopRecording(); startSeq++; stopCamera(); }
     }
@@ -150,6 +155,108 @@ function applyPrefsUI() {
 
 /* ---------- カメラ ---------- */
 
+// ひび手帳のアプリ版の写真：iPhone のカメラをそのまま使う（ぼけにくく、暗いところは何枚か重ねる）。
+// 映像はこのページのうしろに出るので、枠の中を透かしておく。だめなときは今までのやり方に戻る
+const nat = (() => { try { return IN_HIBI && window.parent.hibiCam ? window.parent.hibiCam : null; } catch { return null; } })();
+let natOn = null; // { w, h, zoomMin, zoomMax, torch, front }
+let natBroken = false;
+let natBusy = false;
+let natEv = 0;
+
+function natRect() {
+  const r = els.frame.getBoundingClientRect();
+  return { x: r.left, y: r.top, w: r.width, h: r.height, r: parseFloat(getComputedStyle(els.frame).borderTopLeftRadius) || 0 };
+}
+const natLook = () => { const css = currentLook().css; return css ? cssFilterMatrix(css) : []; };
+
+async function natStart(seq) {
+  fitFrame([3, 4]);
+  natBusy = true;
+  let info;
+  try {
+    info = await nat.start({ front: prefs.facing === 'user', rect: natRect() });
+  } catch (err) {
+    if (seq !== startSeq) return true;
+    natBusy = false;
+    if (err?.code === 'denied' || /denied/.test(err?.message || '')) {
+      showMessage('カメラへのアクセスが許可されていません。\niPhone の「設定」→「ひび手帳」→「カメラ」をオンにしてください。', true);
+      return true;
+    }
+    console.error(err);
+    natBroken = true;
+    return false;
+  }
+  if (seq !== startSeq) return true;
+  natBusy = false;
+  natOn = info;
+  natEv = 0;
+  els.video.classList.toggle('mirror', !!info.front);
+  zoomCaps = info.zoomMax > info.zoomMin ? { min: info.zoomMin, max: info.zoomMax } : null;
+  zoomMax = Math.min(info.zoomMax, MAX_ZOOM);
+  currentZoom = Math.max(1, info.zoomMin);
+  applyLook();
+  torchOn = false;
+  els.btnTorch.hidden = !info.torch;
+  els.btnTorch.setAttribute('aria-pressed', 'false');
+  els.btnLens.hidden = true;
+  nat.set({ look: natLook(), rect: natRect() });
+  await natStill();
+  if (seq !== startSeq) return true;
+  document.body.classList.add('native-cam');
+  settle([info.w, info.h]);
+  nat.live(true);
+  return true;
+}
+
+function natStop() {
+  if (!natOn && !natBusy) return;
+  natOn = null;
+  natBusy = false;
+  nat.stop();
+  document.body.classList.remove('native-cam', 'thru');
+}
+
+// 画面をすべらせているあいだは、うしろの映像は見せられない。いま映っているものの絵を代わりに置く
+async function natStill() {
+  if (!natOn) return;
+  const seq = startSeq;
+  const src = await nat.still().catch(() => '');
+  if (!src || seq !== startSeq || !natOn) return;
+  els.poster.src = src;
+  await els.poster.decode().catch(() => {});
+}
+function natThru(on) { document.body.classList.toggle('thru', on && !!natOn); }
+
+// 触ったところに、ピントと明るさを合わせる。そのまま上下に動かすと明るさを変えられる
+let focusTimer = null;
+function natFocus(x, y) {
+  const r = els.frame.getBoundingClientRect();
+  const fx = (x - r.left) / r.width;
+  const fy = (y - r.top) / r.height;
+  if (fx < 0 || fx > 1 || fy < 0 || fy > 1) return;
+  natEv = 0;
+  nat.set({ focus: { x: fx, y: fy }, ev: 0 });
+  const f = els.focus;
+  f.style.left = `${fx * 100}%`;
+  f.style.top = `${fy * 100}%`;
+  f.style.setProperty('--ev', 0);
+  f.classList.toggle('flip', fx > 0.8);
+  f.classList.remove('on');
+  void f.offsetWidth;
+  f.classList.add('on');
+  natFocusHold();
+}
+function natFocusHold() {
+  clearTimeout(focusTimer);
+  focusTimer = setTimeout(() => els.focus.classList.remove('on'), 2600);
+}
+function natBright(ev) {
+  natEv = Math.max(-2.5, Math.min(2.5, ev));
+  nat.set({ ev: natEv });
+  els.focus.style.setProperty('--ev', (natEv / 2.5).toFixed(3));
+  natFocusHold();
+}
+
 let mode = 'photo';
 let deviceId = null;
 let stream = null;
@@ -165,6 +272,7 @@ let torchOn = false;
 
 function stopCamera() {
   qrStop();
+  natStop();
   stopMic();
   if (stream) stream.getTracks().forEach((t) => t.stop());
   stream = null;
@@ -177,6 +285,11 @@ async function startCamera() {
   startSwitch();
   stopCamera();
   hideMessage();
+
+  if (nat && !natBroken && mode === 'photo') {
+    if (await natStart(seq)) return;
+    if (seq !== startSeq) return;
+  }
 
   if (!window.isSecureContext) {
     showMessage('カメラは https:// で開いたページでのみ使えます。', false);
@@ -289,6 +402,7 @@ function startSwitch() {
 // 想定と違う形のカメラ（パソコンのカメラなど）でも、少し待てば実際の形に合わせる。
 // ただし切り替え途中に見えるサイズなら、あきらめる時間までは待ち続ける
 function settleFallback() {
+  if (nat && !natBroken && mode === 'photo') return; // iPhone のカメラは、はじめから正しい形で来る
   const w = els.video.videoWidth;
   const h = els.video.videoHeight;
   const waited = performance.now() - switchStartedAt;
@@ -401,6 +515,7 @@ function fitFrame(dims = frameDims || expectedDims()) {
   els.frame.style.width = `${Math.floor(w)}px`;
   els.frame.style.height = `${Math.floor(h)}px`;
   els.frame.style.top = `${Math.max(0, Math.floor((above - h) / 2))}px`;
+  if (natOn) nat.set({ rect: natRect() });
   drawPreviewStamp();
 }
 
@@ -419,12 +534,13 @@ function setupCapabilities() {
 }
 
 function setZoom(z, showLabel = true) {
-  if (!zoomCaps || !track) return;
+  if (!zoomCaps || !(track || natOn)) return;
   currentZoom = Math.min(Math.max(z, zoomCaps.min), zoomMax);
   if (showLabel) showZoomLabel();
   if (zoomFrame == null) {
     zoomFrame = requestAnimationFrame(() => {
       zoomFrame = null;
+      if (natOn) { nat.set({ zoom: currentZoom }); return; }
       track?.applyConstraints({ advanced: [{ zoom: currentZoom }] }).catch(() => {});
     });
   }
@@ -440,6 +556,12 @@ function showZoomLabel() {
 }
 
 async function toggleTorch() {
+  if (natOn) {
+    torchOn = !torchOn;
+    nat.set({ torch: torchOn });
+    els.btnTorch.setAttribute('aria-pressed', String(torchOn));
+    return;
+  }
   if (!track) return;
   const next = !torchOn;
   try {
@@ -552,8 +674,9 @@ function applyLook() {
   const look = currentLook();
   const shown = mode === 'photo' ? look : LOOKS[0];
   els.video.style.filter = shown.css;
+  if (natOn && mode === 'photo') { nat.set({ look: natLook() }); natStill(); }
   els.lookVignette.style.opacity = shown.vignette || 0;
-  els.lookGrain.style.opacity = shown.grain || 0;
+  els.lookGrain.style.opacity = (shown.grain || 0) * (natOn ? 0.3 : 1); // うしろの映像とは混ぜられないので、うすく重ねる
   for (const b of els.looks.children) {
     const on = b.dataset.look === look.id;
     b.setAttribute('aria-checked', String(on));
@@ -572,8 +695,8 @@ function showLookName() {
 }
 
 function updateHud() {
-  const vw = els.video.videoWidth;
-  const vh = els.video.videoHeight;
+  const vw = natOn ? natOn.w : els.video.videoWidth;
+  const vh = natOn ? natOn.h : els.video.videoHeight;
   const lens = els.video.classList.contains('mirror') ? 'FRONT' : 'BACK';
   els.hudRes.textContent = vw ? `${lens}  ${vw}×${vh}` : '';
   els.hudZoom.textContent = zoomCaps ? `${currentZoom.toFixed(1)}×` : '';
@@ -1172,7 +1295,7 @@ function onShutter() {
     return;
   }
   if (mode === 'doc') { docShoot(); return; }
-  if (!track || mode === 'qr') return;
+  if (!(track || natOn) || mode === 'qr') return;
   const action = mode === 'photo' ? takePhoto : startRecording;
   if (prefs.timer > 0) startCountdown(prefs.timer, action);
   else action();
@@ -1214,10 +1337,27 @@ function blink() {
   els.flash.classList.add('on');
 }
 
+let natShooting = false;
 async function takePhoto() {
-  const v = els.video;
-  const w = v.videoWidth;
-  const h = v.videoHeight;
+  if (!natOn) return makePhoto(els.video, els.video.videoWidth, els.video.videoHeight, true);
+  if (natShooting) return;
+  natShooting = true;
+  blink();
+  try {
+    const shot = await nat.shoot();
+    const img = new Image();
+    img.src = shot.url;
+    await img.decode();
+    await makePhoto(img, img.naturalWidth, img.naturalHeight, false);
+  } catch (err) {
+    console.error(err);
+    toast('写真を保存できませんでした');
+  } finally {
+    natShooting = false;
+  }
+}
+
+async function makePhoto(v, w, h, flash) {
   if (!w || !h) return;
 
   const look = currentLook();
@@ -1229,7 +1369,7 @@ async function takePhoto() {
   if (gpuFilter) ctx.filter = look.css;
   ctx.drawImage(v, 0, 0, w, h);
   ctx.filter = 'none';
-  blink();
+  if (flash) blink();
 
   try {
     const createdAt = Date.now();
@@ -1769,12 +1909,19 @@ function bindEvents() {
   // ピンチでズーム、左右のスワイプでフィルター切り替え
   let pinch = null;
   let swipe = null;
+  let bright = null; // ピントを合わせた直後の、上下の動き
   const dist = (t) => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
   els.stage.addEventListener('touchstart', (e) => {
     if (e.touches.length === 2 && zoomCaps) pinch = { d: dist(e.touches), z: currentZoom };
     swipe = e.touches.length === 1 ? { x: e.touches[0].clientX, y: e.touches[0].clientY } : null;
+    bright = swipe && natOn && els.focus.classList.contains('on') && e.target.closest('#frame') ? { y: swipe.y, ev: natEv, on: false } : null;
   }, { passive: true });
   els.stage.addEventListener('touchmove', (e) => {
+    if (bright && swipe && e.touches.length === 1) {
+      const up = bright.y - e.touches[0].clientY;
+      if (!bright.on && Math.abs(up) > 10 && Math.abs(up) > Math.abs(e.touches[0].clientX - swipe.x)) bright.on = true;
+      if (bright.on) { e.preventDefault(); natBright(bright.ev + up / 90); return; }
+    }
     if (pinch && e.touches.length === 2) {
       e.preventDefault();
       setZoom(pinch.z * (dist(e.touches) / pinch.d));
@@ -1785,7 +1932,10 @@ function bindEvents() {
     if (!swipe || e.touches.length) return;
     const dx = e.changedTouches[0].clientX - swipe.x;
     const dy = e.changedTouches[0].clientY - swipe.y;
+    const at = swipe;
     swipe = null;
+    if (bright?.on) { bright = null; return; }
+    if (natOn && Math.hypot(dx, dy) < 10 && e.target.closest('#frame')) { natFocus(at.x, at.y); return; }
     if (mode === 'photo' && !countdownTimer && Math.abs(dx) > 50 && Math.abs(dy) < 60) stepLook(dx < 0 ? 1 : -1);
   });
   // iOS Safari のページ拡大を止める

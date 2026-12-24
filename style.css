@@ -1290,6 +1290,8 @@ body.booted #frame {
 body.native-cam #preview { visibility: hidden; position: absolute; }
 body.native-cam #poster { display: block; position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
 body.native-cam.thru #poster { visibility: hidden; }
+/* ピントの枠と同じ層にまとめられると、前後を切り替えたあと、枠と文字がずれた場所に描かれることがある。それぞれを自分の層に置く */
+body.native-cam #brackets, body.native-cam #hud, body.native-cam #grid, body.native-cam #datestamp, body.native-cam #focus { will-change: transform; }
 body.native-cam.thru #frame { background: none; }
 html:has(body.thru), body.thru { background: transparent; }
 body.thru #camera {

@@ -367,6 +367,7 @@ svg {
   border-bottom-width: 0.5px;
 }
 
+#brackets { position: absolute; inset: 0; pointer-events: none; }
 #brackets i {
   position: absolute;
   width: 18px;
